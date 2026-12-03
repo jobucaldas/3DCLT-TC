@@ -15,6 +15,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: terraform-destroy-${{ inputs.environment }}
+  cancel-in-progress: false
+
 jobs:
   destroy-app:
     name: Terraform Destroy App (${{ inputs.environment }})
@@ -33,6 +37,8 @@ jobs:
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
 
       - name: Terraform Init
         working-directory: terraform/deployments/togglemaster-app
@@ -41,7 +47,21 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: terraform init -input=false -backend-config="key=togglemaster/app/${{ inputs.environment }}/terraform.tfstate" -backend-config="access_key=$R2_ACCESS_KEY_ID" -backend-config="secret_key=$R2_SECRET_ACCESS_KEY"
 
+      - name: Check remaining app resources
+        id: app-state
+        working-directory: terraform/deployments/togglemaster-app
+        shell: bash
+        run: |
+          terraform state list > /tmp/app-state.txt
+          if [ -s /tmp/app-state.txt ]; then
+            echo 'remaining=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'App state is empty; continuing a previous destroy.'
+            echo 'remaining=false' >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Terraform Destroy
+        if: steps.app-state.outputs.remaining == 'true'
         shell: bash
         working-directory: terraform/deployments/togglemaster-app
         run: terraform destroy -var-file=${{ inputs.environment }}.tfvars -auto-approve
@@ -64,6 +84,8 @@ jobs:
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
 
       - name: Terraform Init
         working-directory: terraform/deployments/togglemaster-infra
@@ -75,4 +97,11 @@ jobs:
       - name: Terraform Destroy
         shell: bash
         working-directory: terraform/deployments/togglemaster-infra
-        run: terraform destroy -var-file=${{ inputs.environment }}.tfvars -auto-approve
+        env:
+          DESTROY_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          python3 ../../../scripts/cleanup_eks_load_balancers.py \
+            --environment "$DESTROY_ENVIRONMENT" \
+            --region "$AWS_REGION"
+          terraform destroy -var-file="$DESTROY_ENVIRONMENT.tfvars" -auto-approve
+
